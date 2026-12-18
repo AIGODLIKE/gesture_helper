@@ -5,6 +5,7 @@ from functools import cache, lru_cache
 import blf
 import gpu
 from gpu_extras.batch import batch_for_shader
+from .blf_text import clear_text_metrics, line_metrics
 from .color import clear_color_cache, color_to_gpu, color_to_srgb, linear_to_srgb_tuple
 
 # Default corner tessellation (segments per 90° quadrant).
@@ -57,7 +58,6 @@ def clear_gpu_caches() -> None:
     _arc_vertex_cached.cache_clear()
     _rounded_fill_mesh_cached.cache_clear()
     clear_color_cache()
-    from .blf_text import clear_text_metrics
     clear_text_metrics()
     try:
         from ..element.element_gpu_draw import from_text_get_dimensions
@@ -189,8 +189,11 @@ def _as_rgba(color):
     return color_to_gpu(c)
 
 
-def draw_line(vertex, color, line_width, is_cycle=True) -> None:
-    """Draw a gap-less AA polyline (round joins + SDF fringe)."""
+def draw_line(vertex, color, line_width, is_cycle=True, cache=True) -> None:
+    """Draw a gap-less AA polyline (round joins + SDF fringe).
+
+    Pass ``cache=False`` for geometry that changes every frame.
+    """
     if not vertex or len(vertex) < 2:
         return
 
@@ -207,7 +210,7 @@ def draw_line(vertex, color, line_width, is_cycle=True) -> None:
     from .gpu_stroke import draw_blender_polyline, draw_smooth_stroke
 
     # 1) Custom round-join stroke (fills sharp-corner wedges).
-    if draw_smooth_stroke(vertex, color, line_width, is_cycle=is_cycle):
+    if draw_smooth_stroke(vertex, color, line_width, is_cycle=is_cycle, cache=cache):
         return
     # 2) Built-in POLYLINE fallback (butt joins; may gap at sharp turns).
     if draw_blender_polyline(vertex, color, line_width, is_cycle=is_cycle):
@@ -480,7 +483,6 @@ class PublicGpu:
                 gpu.matrix.get_model_view_matrix(),
             )
             return
-        from .blf_text import line_metrics
         x, y = position
         ascent, _descent, line_h = line_metrics(size, font_id)
         blf.disable(font_id, blf.CLIPPING)
@@ -760,8 +762,11 @@ class PublicGpu:
         )
 
     @staticmethod
-    def draw_2d_line(pos, color=(1.0, 1.0, 1.0, 1), line_width=1):
-        draw_line(pos, color, line_width, is_cycle=False)
+    def draw_2d_line(pos, color=(1.0, 1.0, 1.0, 1), line_width=1, cache=True):
+        if cache:
+            draw_line(pos, color, line_width, is_cycle=False)
+        else:
+            draw_line(pos, color, line_width, is_cycle=False, cache=False)
 
     @staticmethod
     def draw_rectangle(x, y, width, height, color=(0, 0, 0, 1.0)):

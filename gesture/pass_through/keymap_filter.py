@@ -119,8 +119,9 @@ def kmi_matches_event(event, kmi) -> bool:
         return False
 
     if kmi.value not in {'NOTHING', 'ANY'} and event.value != kmi.value:
-        # Gesture modal consumes PRESS and exits on RELEASE.
-        if not (event.value == 'RELEASE' and kmi.value == 'PRESS'):
+        # Gesture modal consumes PRESS and exits on RELEASE; pass-through only
+        # runs for a near-click, so PRESS and CLICK bindings both apply.
+        if not (event.value == 'RELEASE' and kmi.value in {'PRESS', 'CLICK'}):
             return False
     return True
 
@@ -154,10 +155,18 @@ def match_kmis_in_keymap(km, event, ui_idnames=PASS_THROUGH_UI_IDNAMES):
 def apply_user_keymap_overrides(match_kmis, key, user_keymaps):
     if key not in user_keymaps or not match_kmis:
         return match_kmis
+    # Property dicts are the expensive part (one RNA walk per item); only
+    # build them for user-modified items that share the matched idname.
+    user_items = user_keymaps[key].keymap_items
     for index, match_kmi in enumerate(match_kmis):
-        for kmi in user_keymaps[key].keymap_items:
-            props_ok = get_kmi_operator_properties(kmi) == get_kmi_operator_properties(match_kmi)
-            if kmi.idname == match_kmi.idname and props_ok and kmi.is_user_modified:
+        idname = match_kmi.idname
+        match_props = None
+        for kmi in user_items:
+            if kmi.idname != idname or not kmi.is_user_modified:
+                continue
+            if match_props is None:
+                match_props = get_kmi_operator_properties(match_kmi)
+            if get_kmi_operator_properties(kmi) == match_props:
                 match_kmis[index] = kmi
     return match_kmis
 

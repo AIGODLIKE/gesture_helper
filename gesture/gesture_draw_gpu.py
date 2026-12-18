@@ -390,7 +390,13 @@ class GestureGpuDraw(DrawDebug):
         color = draw.trajectory_mouse_color
         scale = self._draw_ui_scale()
         line_width = draw.line_width * scale
-        self.draw_2d_line(self.trajectory_mouse_move, color=color, line_width=line_width)
+        # Grows on every mouse move: never a cache hit, so do not hash it.
+        self.draw_2d_line(
+            self.trajectory_mouse_move,
+            color=color,
+            line_width=line_width,
+            cache=False,
+        )
 
     def gpu_draw_trajectory_gesture_line(self):
         """Draw gesture trajectory polyline."""

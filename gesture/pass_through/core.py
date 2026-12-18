@@ -14,11 +14,18 @@ from ...utils.debug_util import debug_print
 from ...utils.input_event import POINTER_MOVE_EVENT_TYPES
 from ..addon_keymap import get_kmi_operator_properties
 from . import cursor
-from .invoke import defer_kmi_pass_through, defer_operator_call, invoke_operator_now
+from .invoke import (
+    check_kmi_pass_through,
+    defer_kmi_pass_through,
+    defer_operator_call,
+    defer_operator_chain,
+    invoke_operator_now,
+)
 from .keymap_filter import collect_pass_kmis, from_region_get_keymaps
 from .ui_filter import (
     PASS_THROUGH_UI_IDNAMES,
     expected_view3d_menu,
+    is_rmb_context_prelude_idname,
     is_ui_pass_idname,
     should_defer_gesture_operator,
     should_pass_rmb_ui,
@@ -59,7 +66,7 @@ class GesturePassThroughKeymap:
         """
         Priority:
         1. Shift+RMB cursor (sync)
-        2. Plain RMB/APP → UI menus (defer)
+        2. Plain RMB/APP → item-aware preludes + UI menus (one deferred chain)
         3. Other matched operators (defer if needed, else sync)
         """
         if not match_kmis:
@@ -74,22 +81,50 @@ class GesturePassThroughKeymap:
             kmi for kmi in match_kmis
             if is_ui_pass_idname(kmi.idname)
         ] if allow_ui else []
+
+        if ui_kmis:
+            return self._pass_ui_chain(context, area, match_kmis)
+
         non_ui_kmis = [
             kmi for kmi in match_kmis
             if not is_ui_pass_idname(kmi.idname)
             and not cursor.is_cursor_transform_kmi(kmi)
         ]
-        candidates = ui_kmis if ui_kmis else non_ui_kmis
-
-        for kmi in candidates:
-            if not (kmi.active or is_ui_pass_idname(kmi.idname)):
+        for kmi in non_ui_kmis:
+            if not kmi.active:
                 continue
-            if is_ui_pass_idname(kmi.idname) or should_defer_gesture_operator(kmi.idname):
+            if should_defer_gesture_operator(kmi.idname):
                 if defer_kmi_pass_through(context, area, kmi, PASS_THROUGH_UI_IDNAMES):
                     return True
             elif invoke_operator_now(context, area, kmi.idname, get_kmi_operator_properties(kmi)):
                 return True
         return False
+
+    @staticmethod
+    def _pass_ui_chain(context, area, match_kmis) -> bool:
+        """Replay a plain RMB/APP click the way Blender's keymap handler would.
+
+        Item-aware preludes (``outliner.operation``, ``file.select``) keep
+        their keymap position ahead of the generic ``wm.call_*`` menus; the
+        deferred chain stops at the first operator that does not return
+        PASS_THROUGH, so hovering an Outliner collection opens
+        ``OUTLINER_MT_collection`` while empty space still falls back to
+        ``OUTLINER_MT_context_menu``.
+        """
+        chain = []
+        for kmi in match_kmis:
+            idname = kmi.idname
+            if is_ui_pass_idname(idname) or (
+                    kmi.active
+                    and is_rmb_context_prelude_idname(idname)
+                    and check_kmi_pass_through(kmi, context=context, area=area)
+            ):
+                chain.append((idname, get_kmi_operator_properties(kmi)))
+        # Trailing preludes have no menu after them; drop them so a click on
+        # empty space cannot end on a bare prelude.
+        while chain and not is_ui_pass_idname(chain[-1][0]):
+            chain.pop()
+        return defer_operator_chain(context, area, chain)
 
     def try_pass_through_keymap(self, context: bpy.types.Context, event: bpy.types.Event) -> str | None:
         """Try to pass through key events. Returns ``'handled'`` or ``None``."""

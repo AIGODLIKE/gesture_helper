@@ -5,6 +5,7 @@ import bpy
 from bpy.app.translations import pgettext
 
 from ...utils.debug_util import debug_print
+from ...utils.public import get_pref
 from ...utils.strict_json import load_json_strict
 
 __translate__ = {}
@@ -102,8 +103,6 @@ def _cached_name_translation(
 
 def __name_translate__(name: str) -> str:
     """Translate display names via add-on JSON + Blender translation contexts."""
-    from ...utils.public import get_pref
-
     view = bpy.context.preferences.view
     return _cached_name_translation(
         name,

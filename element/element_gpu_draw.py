@@ -53,6 +53,17 @@ def get_position(direction, radius):
     return Vector((radius * math.cos(angle), radius * math.sin(angle)))
 
 
+_DRAW_CTX_FROM_OPS = None
+
+
+def _resolve_draw_ctx_from_ops():
+    """Resolve once: ``gesture`` imports ``element`` (circular at load time)."""
+    global _DRAW_CTX_FROM_OPS
+    from ..gesture.draw_frame_context import draw_ctx_from_ops
+    _DRAW_CTX_FROM_OPS = draw_ctx_from_ops
+    return draw_ctx_from_ops
+
+
 class ElementGpuProperty:
 
     def _element_ui_scale(self) -> float:
@@ -98,8 +109,8 @@ class ElementGpuProperty:
         return width + pad * 2.0, height + 2.0
 
     def _draw_frame_ctx(self):
-        from ..gesture.draw_frame_context import draw_ctx_from_ops
-        return draw_ctx_from_ops(getattr(self, "ops", None))
+        fn = _DRAW_CTX_FROM_OPS or _resolve_draw_ctx_from_ops()
+        return fn(getattr(self, "ops", None))
 
     @property
     def text_size(self):

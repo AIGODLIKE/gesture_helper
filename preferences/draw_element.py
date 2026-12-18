@@ -335,7 +335,7 @@ class DrawElement:
             is_alert = True
         elif relationship == "SAME":
             if active and active.parent_element and (
-                    active.parent_is_extension or active.parent_is_layout
+                    active.parent_is_panel_member
             ):
                 ...
             else:

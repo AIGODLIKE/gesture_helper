@@ -17,6 +17,7 @@ from ..utils.structure_cache_ops import StructureCacheOps
 from ..utils.property import __set_property__
 from ..utils.public_cache import cache_update_lock, PublicCacheFunc
 from ..utils.iteration import find_owning_gesture
+from ..src.translate import __name_translate__ as _name_translate
 
 
 # Nested child deletion handled separately
@@ -84,5 +85,4 @@ class Element(ElementCURE,
 
     @property
     def name_translate(self) -> str:
-        from ..src.translate import __name_translate__
-        return __name_translate__(self.name)
+        return _name_translate(self.name)

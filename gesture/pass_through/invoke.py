@@ -113,9 +113,8 @@ def invoke_operator_now(
     if override is None:
         return False
     properties = dict(properties or {})
-    prefix, suffix = idname.split('.', 1)
     try:
-        func = getattr(getattr(bpy.ops, prefix), suffix)
+        func = _resolve_operator(idname)
         with context.temp_override(**override):
             result = func(operator_context, True, **properties)
         debug_print(f"invoke now {idname}", properties, result, key='key')
@@ -123,6 +122,79 @@ def invoke_operator_now(
     except Exception as exc:
         debug_print(f"invoke now {idname} error", exc.args, key='key')
         return False
+
+
+def _deferred_override(window, area, region) -> dict:
+    """Rebuild a temp_override dict from captured, possibly stale, UI pointers."""
+    ov = {'window': window}
+    if area is not None and _area_is_valid(area):
+        ov['area'] = area
+    if region is not None:
+        try:
+            _ = region.type
+            ov['region'] = region
+        except ReferenceError:
+            ...
+    return ov
+
+
+def _resolve_operator(idname: str):
+    prefix, suffix = idname.split('.', 1)
+    return getattr(getattr(bpy.ops, prefix), suffix)
+
+
+def defer_operator_chain(
+        context,
+        area,
+        calls,
+        *,
+        operator_context: str = 'INVOKE_DEFAULT',
+        pin_area: bool = True,
+) -> bool:
+    """Schedule ``calls`` after the modal handler finishes, Blender-style.
+
+    ``calls`` is an ordered sequence of ``(idname, properties)``. Like Blender's
+    keymap handler, each operator is tried in order and the chain stops at the
+    first one whose result does not include ``PASS_THROUGH``. A poll failure
+    (``RuntimeError``) also continues to the next entry, matching Blender
+    skipping a keymap item whose operator cannot run.
+
+    Deferred ops pin the gesture area/region by default so ``context.space_data``
+    stays valid (timer callbacks otherwise see a bare window context).
+    """
+    override = pass_override(context, area)
+    if override is None:
+        return False
+
+    chain = [(idname, dict(props or {})) for idname, props in calls if idname and '.' in idname]
+    if not chain:
+        return False
+    window = override.get('window')
+    captured_area = override.get('area')
+    captured_region = override.get('region')
+
+    def _invoke(*_args):
+        _deferred_operator_timers.discard(_invoke)
+        for idname, properties in chain:
+            try:
+                func = _resolve_operator(idname)
+                if pin_area:
+                    ov = _deferred_override(window, captured_area, captured_region)
+                    with context.temp_override(**ov):
+                        result = func(operator_context, True, **properties)
+                else:
+                    result = func(operator_context, True, **properties)
+                debug_print(f"deferred {idname}", properties, result, key='key')
+            except Exception as exc:
+                debug_print(f"deferred {idname} error", exc.args, key='key')
+                continue
+            if 'PASS_THROUGH' not in result:
+                break
+        return None
+
+    _deferred_operator_timers.add(_invoke)
+    bpy.app.timers.register(_invoke, first_interval=0)
+    return True
 
 
 def defer_operator_call(
@@ -134,47 +206,14 @@ def defer_operator_call(
         operator_context: str = 'INVOKE_DEFAULT',
         pin_area: bool = True,
 ) -> bool:
-    """Schedule operator invocation after the modal handler finishes.
-
-    Deferred ops pin the gesture area/region by default so ``context.space_data``
-    stays valid (timer callbacks otherwise see a bare window context).
-    """
-    override = pass_override(context, area)
-    if override is None:
-        return False
-
-    properties = dict(properties or {})
-    prefix, suffix = idname.split('.', 1)
-    window = override.get('window')
-    captured_area = override.get('area')
-    captured_region = override.get('region')
-
-    def _invoke(*_args):
-        _deferred_operator_timers.discard(_invoke)
-        try:
-            func = getattr(getattr(bpy.ops, prefix), suffix)
-            if not pin_area:
-                result = func(operator_context, True, **properties)
-            else:
-                ov = {'window': window}
-                if captured_area is not None and _area_is_valid(captured_area):
-                    ov['area'] = captured_area
-                if captured_region is not None:
-                    try:
-                        _ = captured_region.type
-                        ov['region'] = captured_region
-                    except ReferenceError:
-                        ...
-                with context.temp_override(**ov):
-                    result = func(operator_context, True, **properties)
-            debug_print(f"deferred {idname}", properties, result, key='key')
-        except Exception as exc:
-            debug_print(f"deferred {idname} error", exc.args, key='key')
-        return None
-
-    _deferred_operator_timers.add(_invoke)
-    bpy.app.timers.register(_invoke, first_interval=0)
-    return True
+    """Schedule one operator invocation after the modal handler finishes."""
+    return defer_operator_chain(
+        context,
+        area,
+        ((idname, properties),),
+        operator_context=operator_context,
+        pin_area=pin_area,
+    )
 
 
 def defer_gesture_element_operator(context, area, element) -> bool:
@@ -207,8 +246,10 @@ def check_kmi_pass_through(
 ) -> bool:
     if skip_ui_poll and kmi.idname in ui_idnames:
         return True
-    prefix, suffix = kmi.idname.split('.')
-    func = getattr(getattr(bpy.ops, prefix), suffix)
+    try:
+        func = _resolve_operator(kmi.idname)
+    except (AttributeError, ValueError):
+        return False
     if context is not None:
         override = pass_override(context, area)
         if override is not None:
