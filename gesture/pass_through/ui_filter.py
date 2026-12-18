@@ -11,6 +11,17 @@ PASS_THROUGH_UI_IDNAMES = (
     'wm.call_menu_pie_drag_only',
 )
 
+# Item-aware context-menu operators that Blender's own keymaps place *before*
+# the generic ``wm.call_menu`` on plain RMB. They open (or prepare) the menu for
+# the item under the cursor and return PASS_THROUGH over empty space so the
+# generic menu runs next. Pass-through must keep that order instead of jumping
+# straight to the generic menu (Outliner collection/object menus, File Browser
+# select-under-cursor before FILEBROWSER_MT_context_menu).
+RMB_CONTEXT_PRELUDE_IDNAMES = frozenset({
+    'outliner.operation',
+    'file.select',
+})
+
 # Operators that open UI while the gesture modal is still on the stack.
 _DEFER_GESTURE_OPERATOR_IDNAMES = frozenset({
     'wm.call_menu',
@@ -81,6 +92,10 @@ def should_defer_gesture_operator(idname: str) -> bool:
 
 def is_ui_pass_idname(idname: str) -> bool:
     return idname in PASS_THROUGH_UI_IDNAMES
+
+
+def is_rmb_context_prelude_idname(idname: str) -> bool:
+    return idname in RMB_CONTEXT_PRELUDE_IDNAMES
 
 
 def expected_view3d_menu(context) -> str | None:

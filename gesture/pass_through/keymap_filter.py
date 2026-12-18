@@ -119,8 +119,9 @@ def kmi_matches_event(event, kmi) -> bool:
         return False
 
     if kmi.value not in {'NOTHING', 'ANY'} and event.value != kmi.value:
-        # Gesture modal consumes PRESS and exits on RELEASE.
-        if not (event.value == 'RELEASE' and kmi.value == 'PRESS'):
+        # Gesture modal consumes PRESS and exits on RELEASE; pass-through only
+        # runs for a near-click, so PRESS and CLICK bindings both apply.
+        if not (event.value == 'RELEASE' and kmi.value in {'PRESS', 'CLICK'}):
             return False
     return True
 
