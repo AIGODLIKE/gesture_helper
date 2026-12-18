@@ -234,7 +234,16 @@ with bundled JSON presets, translations, and PNG icon assets.
    reuse collection pointer identities, so deferring that invalidation until
    the final batched rebuild can make update callbacks resolve destroyed items.
 6. `gesture/pass_through/*` handles forwarding to Blender's native keymaps when
-   a gesture does not consume the event.
+   a gesture does not consume the event. A plain RMB/APP near-click replays
+   Blender's keymap-handler semantics in one deferred chain: item-aware
+   preludes (`RMB_CONTEXT_PRELUDE_IDNAMES`: `outliner.operation`,
+   `file.select`) keep their keymap position ahead of `wm.call_*` menus, and
+   the chain stops at the first operator whose result lacks `PASS_THROUGH`
+   (poll failures continue). This keeps Outliner collection/object menus
+   instead of always opening `OUTLINER_MT_context_menu`; guarded by
+   `tests/test_pass_through_chain.py` and the foreground
+   `tests/blender_outliner_rmb_smoke.py` (`--enable-event-simulate`).
+   Near-click matching accepts both `PRESS` and `CLICK` keymap values.
    Radial and menu gestures also run in Preferences and File Browser areas (no
    area-type cancel guard); File Browser pass-through adds `File Browser Main`
    (WINDOW) / `File Browser Buttons` (side regions). Re-opening an already
@@ -498,6 +507,13 @@ A full-source review hardened these contracts; preserve them in future edits:
 - **Pass-through matching:** KMI modifiers treat -1 as "Any", compare `hyper`
   when both sides expose it, and skip bindings that require a held
   `key_modifier`.
+- **Hot-path imports:** per-row draw helpers (`draw_text`, `PrefAccess._pref`,
+  `ActiveSelection`, `__name_translate__`, `Element.name_translate`,
+  move/cut item lookups) must not run function-local relative imports; each
+  one calls the Python-level `ModuleSpec.parent` property. Hoist cycle-free
+  imports or cache a lazily resolved reference (`utils/public._element_cure`).
+  Keep lazy imports where unit tests stub modules at call time (tooltip
+  `measure_text`/`wrap_text`).
 - **i18n:** every user-facing `report()` goes through `pgettext`; new msgids
   must be added to `src/translate/zh_CN/text.json`.
 

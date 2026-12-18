@@ -4,7 +4,7 @@ import bpy
 from bpy.app.translations import pgettext_iface
 
 from ..ops.set_direction import SetDirection
-from ..utils.icons import ui_icon
+from ..utils.icons import icon_layout_kwargs, ui_icon
 from ..utils.public import get_pref
 from ..utils.public_ui import icon_two
 
@@ -533,7 +533,6 @@ class ElementDraw:
                 col.label(text=alert)
 
     def draw_icon(self, layout, *, reserve_space=False):
-        from ..utils.icons import icon_layout_kwargs
         if not self.draw_property.element_show_icon:
             return
         if not self.is_draw_context_toggle_operator_bool and self.is_draw_icon:

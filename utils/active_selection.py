@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from .gesture_store import get_gesture_store
+from .selection import resolve_active_element
+
 
 class ActiveSelection:
     """Resolve the UI-selected gesture tree nodes from the WM store."""
@@ -9,7 +12,6 @@ class ActiveSelection:
     @property
     def active_gesture(self):
         """Return active gesture from the session WM store."""
-        from .gesture_store import get_gesture_store
         try:
             store = get_gesture_store()
             if store is None:
@@ -23,7 +25,6 @@ class ActiveSelection:
     @property
     def active_element(self):
         """Return active element (cached per gesture, index-synced)."""
-        from .selection import resolve_active_element
         return resolve_active_element(self.active_gesture)
 
     @property

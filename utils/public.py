@@ -4,7 +4,9 @@ from bpy.props import StringProperty, CollectionProperty
 from mathutils import Vector
 
 from .public_cache import cache_update_lock
+from . import debug_util as _debug_util
 from . import pref
+from .debug_util import debug_print as _debug_print
 from . import gesture_items as _gesture_items
 from .pref_access import PrefAccess
 from .active_selection import ActiveSelection
@@ -41,13 +43,24 @@ def tag_redraw():
 
 
 def get_debug(key=None) -> bool:
-    from .debug_util import get_debug as _get_debug
-    return _get_debug(key)
+    return _debug_util.get_debug(key)
 
 
 def debug_print(*args, key=None, **kwargs) -> None:
-    from .debug_util import debug_print as _debug_print
     _debug_print(*args, key=key, **kwargs)
+
+
+# ``element_cure`` imports this module, so ElementCURE is resolved lazily once
+# per (re)load instead of re-running a relative import for every list row.
+_ELEMENT_CURE = None
+
+
+def _element_cure():
+    global _ELEMENT_CURE
+    if _ELEMENT_CURE is None:
+        from ..element.element_cure import ElementCURE
+        _ELEMENT_CURE = ElementCURE
+    return _ELEMENT_CURE
 
 
 def by_path_set_value(point, data_path: list[str], value) -> None:
@@ -130,8 +143,7 @@ class PublicProperty(PrefAccess, ActiveSelection, StructureCacheOps):
     @property
     def __element_move_item__(self) -> "Element":
         """Return element being moved."""
-        from ..element.element_cure import ElementCURE
-        return ElementCURE.MOVE.live_move_item()
+        return _element_cure().MOVE.live_move_item()
 
     @property
     def __is_cut_element__(self) -> bool:
@@ -141,8 +153,7 @@ class PublicProperty(PrefAccess, ActiveSelection, StructureCacheOps):
     @property
     def __element_cut_item__(self) -> "Element":
         """Return cut element data."""
-        from ..element.element_cure import ElementCURE
-        return ElementCURE.CUT.__cut_data__
+        return _element_cure().CUT.__cut_data__
 
     @staticmethod
     def __get_icon__(key) -> int:

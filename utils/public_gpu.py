@@ -5,6 +5,7 @@ from functools import cache, lru_cache
 import blf
 import gpu
 from gpu_extras.batch import batch_for_shader
+from .blf_text import clear_text_metrics, line_metrics
 from .color import clear_color_cache, color_to_gpu, color_to_srgb, linear_to_srgb_tuple
 
 # Default corner tessellation (segments per 90° quadrant).
@@ -57,7 +58,6 @@ def clear_gpu_caches() -> None:
     _arc_vertex_cached.cache_clear()
     _rounded_fill_mesh_cached.cache_clear()
     clear_color_cache()
-    from .blf_text import clear_text_metrics
     clear_text_metrics()
     try:
         from ..element.element_gpu_draw import from_text_get_dimensions
@@ -480,7 +480,6 @@ class PublicGpu:
                 gpu.matrix.get_model_view_matrix(),
             )
             return
-        from .blf_text import line_metrics
         x, y = position
         ascent, _descent, line_h = line_metrics(size, font_id)
         blf.disable(font_id, blf.CLIPPING)

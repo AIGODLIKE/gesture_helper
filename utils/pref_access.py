@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from .pref import get_pref
+
 
 class PrefAccess:
     """Thin access to add-on preferences PropertyGroups."""
 
     @staticmethod
     def _pref():
-        from .pref import get_pref
         return get_pref()
 
     @property
