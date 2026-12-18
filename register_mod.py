@@ -267,6 +267,8 @@ def register():
         _deferred_init_done = True
     _register_load_handlers()
     _register_animation_handlers()
+    from .utils.blf_text import schedule_font_warmup
+    schedule_font_warmup()
 
 
 def unregister():
@@ -291,8 +293,11 @@ def unregister():
         clear_panel_layout_freezes,
     )
 
+    from .utils.blf_text import cancel_font_warmup
+
     _unregister_load_handlers()
     _unregister_animation_handlers()
+    cancel_font_warmup()
     cancel_poll_cache_timer()
     cancel_scheduled_gesture_save()
     cancel_ui_draw_sync()

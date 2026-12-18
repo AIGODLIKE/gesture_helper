@@ -32,13 +32,16 @@ def _transform_xy(matrix, point) -> tuple[float, float]:
 class GpuLayoutBatch:
     """Collect one arranged layout frame and minimize GPU submissions."""
 
-    __slots__ = ("_fills", "_strokes", "_content", "_prepared_fills")
+    __slots__ = (
+        "_fills", "_strokes", "_content", "_prepared_fills", "_prepared_strokes",
+    )
 
     def __init__(self) -> None:
         self._fills = []
         self._strokes = []
         self._content = []
         self._prepared_fills = None
+        self._prepared_strokes = None
 
     def add_fill(
             self,
@@ -123,7 +126,10 @@ class GpuLayoutBatch:
             self._draw_fills(self._fills)
         else:
             self._draw_prepared_fills(self._prepared_fills)
-        self._draw_strokes(self._strokes)
+        if self._prepared_strokes is None:
+            self._draw_strokes(self._strokes)
+        elif not self._draw_prepared_strokes(self._prepared_strokes):
+            self._draw_stroke_fallback(self._strokes)
         self._draw_content(self._content)
 
     def snapshot(self):
@@ -133,6 +139,7 @@ class GpuLayoutBatch:
         retained._strokes = list(self._strokes)
         retained._content = list(self._content)
         retained._prepared_fills = retained._prepare_fills(retained._fills)
+        retained._prepared_strokes = retained._prepare_strokes(retained._strokes)
         return retained
 
     def _draw_commands(self, fills, strokes, content) -> None:
@@ -239,101 +246,113 @@ class GpuLayoutBatch:
                 )
 
     @staticmethod
-    def _draw_strokes(commands) -> None:
+    def _prepare_strokes(commands):
+        """Build grouped stroke batches in window space.
+
+        Returns ``(kind, groups)`` where *kind* is ``"SMOOTH"`` (round-join
+        shader) or ``"POLYLINE"`` (built-in fallback), ``()`` when nothing is
+        drawable, or ``None`` when batch creation failed.
+        """
         if not commands:
-            return
+            return ()
 
         from .gpu_stroke import build_polyline_mesh, get_stroke_shader
 
-        shader = get_stroke_shader()
-        if shader is None:
-            if not GpuLayoutBatch._draw_blender_stroke_groups(commands):
-                GpuLayoutBatch._draw_stroke_fallback(commands)
-            return
-
-        groups = defaultdict(lambda: ([], [], []))
-        for points, color, line_width, is_cycle, matrix in commands:
-            width = max(1.0, line_width)
-            mesh = build_polyline_mesh(points, width, is_cycle=is_cycle)
-            if mesh is None:
-                continue
-            local_positions, line_coords, local_indices = mesh
-            key = (color_to_gpu(color), width)
-            positions, coords, indices = groups[key]
-            base = len(positions)
-            positions.extend(
-                _transform_xy(matrix, point)
-                for point in local_positions
-            )
-            coords.extend(line_coords)
-            indices.extend(
-                (base + a, base + b, base + c)
-                for a, b, c in local_indices
-            )
-
         try:
-            gpu.state.blend_set("ALPHA")
-            with gpu.matrix.push_pop():
-                gpu.matrix.load_identity()
-                mvp = (
-                    gpu.matrix.get_projection_matrix()
-                    @ gpu.matrix.get_model_view_matrix()
-                )
-                for (color, line_width), (positions, coords, indices) in groups.items():
-                    if not indices:
+            shader = get_stroke_shader()
+            if shader is not None:
+                groups = defaultdict(lambda: ([], [], []))
+                for points, color, line_width, is_cycle, matrix in commands:
+                    width = max(1.0, line_width)
+                    mesh = build_polyline_mesh(points, width, is_cycle=is_cycle)
+                    if mesh is None:
                         continue
-                    batch = batch_for_shader(
+                    local_positions, line_coords, local_indices = mesh
+                    positions, coords, indices = groups[(color_to_gpu(color), width)]
+                    base = len(positions)
+                    positions.extend(
+                        _transform_xy(matrix, point)
+                        for point in local_positions
+                    )
+                    coords.extend(line_coords)
+                    indices.extend(
+                        (base + a, base + b, base + c)
+                        for a, b, c in local_indices
+                    )
+                prepared = tuple(
+                    (color, width, batch_for_shader(
                         shader,
                         "TRIS",
                         {"pos": positions, "lineCoord": coords},
                         indices=indices,
-                    )
-                    shader.bind()
-                    shader.uniform_float("ModelViewProjectionMatrix", mvp)
-                    shader.uniform_float("color", color)
-                    shader.uniform_float("lineWidth", line_width)
-                    batch.draw(shader)
+                    ))
+                    for (color, width), (positions, coords, indices) in groups.items()
+                    if indices
+                )
+                return ("SMOOTH", shader, prepared)
+
+            shader = gpu.shader.from_builtin("POLYLINE_UNIFORM_COLOR")
+            groups = defaultdict(list)
+            for points, color, line_width, is_cycle, matrix in commands:
+                transformed = [_transform_xy(matrix, point) for point in points]
+                if is_cycle and len(transformed) >= 2 and transformed[0] != transformed[-1]:
+                    transformed.append(transformed[0])
+                if len(transformed) < 2:
+                    continue
+                positions = groups[(color_to_gpu(color), max(1.0, line_width))]
+                for first, second in zip(transformed, transformed[1:]):
+                    positions.append((first[0], first[1], 0.0))
+                    positions.append((second[0], second[1], 0.0))
+            prepared = tuple(
+                (color, width, batch_for_shader(shader, "LINES", {"pos": positions}))
+                for (color, width), positions in groups.items()
+            )
+            return ("POLYLINE", shader, prepared)
         except Exception:
-            GpuLayoutBatch._draw_stroke_fallback(commands)
+            return None
 
     @staticmethod
-    def _draw_blender_stroke_groups(commands) -> bool:
-        """Batch the built-in polyline fallback by identical color/width."""
-        groups = defaultdict(list)
-        for points, color, line_width, is_cycle, matrix in commands:
-            transformed = [_transform_xy(matrix, point) for point in points]
-            if is_cycle and len(transformed) >= 2 and transformed[0] != transformed[-1]:
-                transformed.append(transformed[0])
-            if len(transformed) < 2:
-                continue
-            key = (color_to_gpu(color), max(1.0, line_width))
-            positions = groups[key]
-            for first, second in zip(transformed, transformed[1:]):
-                positions.append((first[0], first[1], 0.0))
-                positions.append((second[0], second[1], 0.0))
-        if not groups:
+    def _draw_prepared_strokes(prepared) -> bool:
+        """Draw prepared stroke groups; ``False`` requests the fallback path."""
+        if prepared is None:
+            return False
+        if not prepared:
             return True
-
+        kind, shader, groups = prepared
         try:
-            shader = gpu.shader.from_builtin("POLYLINE_UNIFORM_COLOR")
-            viewport = tuple(float(value) for value in gpu.state.viewport_get()[2:])
             gpu.state.blend_set("ALPHA")
             with gpu.matrix.push_pop():
                 gpu.matrix.load_identity()
-                for (color, line_width), positions in groups.items():
-                    batch = batch_for_shader(
-                        shader,
-                        "LINES",
-                        {"pos": positions},
+                if kind == "SMOOTH":
+                    mvp = (
+                        gpu.matrix.get_projection_matrix()
+                        @ gpu.matrix.get_model_view_matrix()
                     )
-                    shader.bind()
-                    shader.uniform_float("viewportSize", viewport)
-                    shader.uniform_float("lineWidth", line_width)
-                    shader.uniform_float("color", color)
-                    batch.draw(shader)
+                    for color, width, batch in groups:
+                        shader.bind()
+                        shader.uniform_float("ModelViewProjectionMatrix", mvp)
+                        shader.uniform_float("color", color)
+                        shader.uniform_float("lineWidth", width)
+                        batch.draw(shader)
+                else:
+                    viewport = tuple(float(v) for v in gpu.state.viewport_get()[2:])
+                    for color, width, batch in groups:
+                        shader.bind()
+                        shader.uniform_float("viewportSize", viewport)
+                        shader.uniform_float("lineWidth", width)
+                        shader.uniform_float("color", color)
+                        batch.draw(shader)
             return True
         except Exception:
             return False
+
+    @staticmethod
+    def _draw_strokes(commands) -> None:
+        if not commands:
+            return
+        prepared = GpuLayoutBatch._prepare_strokes(commands)
+        if not GpuLayoutBatch._draw_prepared_strokes(prepared):
+            GpuLayoutBatch._draw_stroke_fallback(commands)
 
     @staticmethod
     def _draw_stroke_fallback(commands) -> None:
@@ -350,10 +369,62 @@ class GpuLayoutBatch:
                 )
 
     @staticmethod
+    def _draw_content_direct(commands, public_gpu_cls) -> None:
+        """Replay text/icons with minimal GPU/BLF state churn.
+
+        Same output as ``PublicGpu.draw_text`` per command, but the matrix is
+        reloaded only when it changes, CLIPPING/MONOCHROME are disabled once per
+        font, and size/color are set only when they differ from the previous
+        text. Images manage their own push/pop around the loaded matrix.
+        """
+        import blf
+
+        from .blf_text import line_metrics
+
+        prepared_fonts = set()
+        font_size = {}
+        font_color = {}
+        blf_draw = blf.draw
+        blf_position = blf.position
+        load_matrix = gpu.matrix.load_matrix
+        draw_image = public_gpu_cls.draw_image
+        with gpu.matrix.push_pop():
+            current = None
+            for kind, args, matrix in commands:
+                if current is None or (matrix is not current and matrix != current):
+                    load_matrix(matrix)
+                    current = matrix
+                if kind == "IMAGE":
+                    draw_image(*args)
+                    continue
+                text, position, size, color, font_id, column, z = args
+                ascent, _descent, line_h = line_metrics(size, font_id)
+                if font_id not in prepared_fonts:
+                    blf.disable(font_id, blf.CLIPPING)
+                    blf.disable(font_id, blf.MONOCHROME)
+                    prepared_fonts.add(font_id)
+                # line_metrics may set the size on a cache miss; it uses the
+                # same size, so the tracked value below stays accurate.
+                if font_size.get(font_id) != size:
+                    blf.size(font_id, size)
+                    font_size[font_id] = size
+                if font_color.get(font_id) != color:
+                    blf.color(font_id, *color)
+                    font_color[font_id] = color
+                x, y = position
+                blf_position(font_id, x, y - ascent - line_h * column, z)
+                blf_draw(font_id, str(text))
+
+    @staticmethod
     def _draw_content(commands) -> None:
         if not commands:
             return
+        from . import public_gpu
         from .public_gpu import PublicGpu
+
+        if public_gpu._LAYOUT_GPU_BATCH is None:
+            GpuLayoutBatch._draw_content_direct(commands, PublicGpu)
+            return
 
         for kind, args, matrix in commands:
             with gpu.matrix.push_pop():

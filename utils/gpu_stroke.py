@@ -5,6 +5,10 @@ sharp turns. The common fix used by SVG, Canvas, ImGui and GPU line libs is
 **round joins**: a disc of radius ``half_width`` at every vertex fills the
 outer wedge so the stroke never breaks.
 
+Each disc is emitted as a single quad whose ``lineCoord`` spans
+``[-half, half]``; the fragment shader's radial fringe below cuts the exact
+anti-aliased circle out of it, so no trigonometric fan is needed.
+
 AA matches Blender's POLYLINE fringe:
 
     alpha *= clamp(half - dist, 0, 1)
@@ -16,16 +20,30 @@ where ``dist`` is the distance from the stroke centerline / join center
 from __future__ import annotations
 
 import math
+from collections import OrderedDict
 
 import gpu
 from gpu_extras.batch import batch_for_shader
 
+from .color import color_to_gpu
+
 SMOOTH_WIDTH = 1.0
-# Segments for round join / cap discs (more = smoother elbows).
+# Kept for API compatibility: joins are analytic quads, not polygon fans.
 JOIN_SEGMENTS = 16
 
 _STROKE_SHADER = None
 _STROKE_SHADER_FAILED = False
+# Keep the stage interface alive alongside the shader. ``GPUShader`` has no
+# ``__dict__`` on current Blender, so it cannot be stored as a shader attribute.
+_STROKE_IFACE = None
+
+# Static outlines are redrawn every frame with identical geometry; building the
+# round-join mesh in Python and uploading a new batch each time dominated the
+# stroke cost. Keep a bounded LRU of ready GPU batches keyed by local geometry
+# (the model-view matrix is a uniform, so transforms do not affect the key).
+_STROKE_BATCH_CACHE_MAX = 768
+_STROKE_BATCHES: OrderedDict = OrderedDict()
+_EMPTY_STROKE = object()
 
 _VERT = """
 void main()
@@ -60,6 +78,7 @@ void main()
 
 
 def _create_stroke_shader():
+    global _STROKE_IFACE
     vert_out = gpu.types.GPUStageInterfaceInfo("GestureStrokeIface")
     vert_out.no_perspective("VEC2", "vLineCoord")
 
@@ -75,7 +94,7 @@ def _create_stroke_shader():
     info.vertex_source(_VERT)
     info.fragment_source(_FRAG)
     shader = gpu.shader.create_from_info(info)
-    shader._gesture_iface = vert_out  # type: ignore[attr-defined]
+    _STROKE_IFACE = vert_out
     return shader
 
 
@@ -96,9 +115,12 @@ def get_stroke_shader():
 
 
 def clear_stroke_shader_cache():
-    global _STROKE_SHADER, _STROKE_SHADER_FAILED
+    global _STROKE_SHADER, _STROKE_SHADER_FAILED, _STROKE_IFACE, _TRAIL_STATE
     _STROKE_SHADER = None
     _STROKE_SHADER_FAILED = False
+    _STROKE_IFACE = None
+    _TRAIL_STATE = None
+    _STROKE_BATCHES.clear()
 
 
 def _as_xy(v):
@@ -112,20 +134,19 @@ def _emit_round_disc(
         cx: float,
         cy: float,
         half: float,
-        segments: int,
+        segments: int = JOIN_SEGMENTS,
 ) -> None:
-    """Triangle fan disc used as round join / round cap."""
+    """Round join / cap: one quad, clipped to a circle by the fragment fringe."""
+    del segments
     base = len(pos)
-    pos.append((cx, cy))
-    coords.append((0.0, 0.0))
-    for i in range(segments + 1):
-        a = (math.tau * i) / segments
-        c = math.cos(a)
-        s = math.sin(a)
-        pos.append((cx + c * half, cy + s * half))
-        coords.append((c * half, s * half))
-    for i in range(segments):
-        indices.append((base, base + 1 + i, base + 2 + i))
+    x0 = cx - half
+    x1 = cx + half
+    y0 = cy - half
+    y1 = cy + half
+    pos.extend(((x0, y0), (x1, y0), (x0, y1), (x1, y1)))
+    coords.extend(((-half, -half), (half, -half), (-half, half), (half, half)))
+    indices.append((base, base + 1, base + 2))
+    indices.append((base + 2, base + 1, base + 3))
 
 
 def build_polyline_mesh(
@@ -157,7 +178,7 @@ def build_polyline_mesh(
 
     lw = max(1.0, float(line_width))
     half = (lw + SMOOTH_WIDTH) * 0.5
-    segs = max(8, int(join_segments))
+    del join_segments
 
     pos: list[tuple[float, float]] = []
     coords: list[tuple[float, float]] = []
@@ -199,16 +220,194 @@ def build_polyline_mesh(
         indices.append((base + 1, base + 3, base + 2))
 
     # --- round joins at every vertex (open ends become round caps) ---
+    pos_extend = pos.extend
+    coords_extend = coords.extend
+    indices_append = indices.append
+    corner_coords = ((-half, -half), (half, -half), (-half, half), (half, half))
+    base = len(pos)
     for i in range(body):
         x, y = pts[i]
-        _emit_round_disc(pos, coords, indices, x, y, half, segs)
+        x0 = x - half
+        x1 = x + half
+        y0 = y - half
+        y1 = y + half
+        pos_extend(((x0, y0), (x1, y0), (x0, y1), (x1, y1)))
+        coords_extend(corner_coords)
+        indices_append((base, base + 1, base + 2))
+        indices_append((base + 2, base + 1, base + 3))
+        base += 4
 
     if not indices:
         return None
     return pos, coords, indices
 
 
-def draw_smooth_stroke(points, color, line_width: float, *, is_cycle: bool = False, smooth: bool = True) -> bool:
+# --- incremental open stroke (live mouse trail) -----------------------------
+# The trail only grows by appending samples, so rebuilding its whole mesh every
+# frame is wasted work. Segment and join quads are emitted interleaved per
+# point (same-color src-over blending is order independent), which makes the
+# mesh append-only; any prefix change (decimation, new gesture) rebuilds.
+_QUAD_INDICES: list[tuple[int, int, int]] = []
+_TRAIL_STATE: dict | None = None
+
+
+def _quad_indices(quads: int) -> list[tuple[int, int, int]]:
+    """Two triangles per 4-vertex quad laid out as (a, b, c, d)."""
+    have = len(_QUAD_INDICES) // 2
+    if have < quads:
+        extend = _QUAD_INDICES.extend
+        for q in range(have, max(quads, have * 2, 64)):
+            b = q * 4
+            extend(((b, b + 1, b + 2), (b + 2, b + 1, b + 3)))
+    return _QUAD_INDICES[:quads * 2]
+
+
+def _append_trail_points(state: dict, points, start: int) -> None:
+    half = state["half"]
+    pos_extend = state["pos"].extend
+    coords_extend = state["coords"].extend
+    seg_coords = ((0.0, half), (0.0, -half), (0.0, half), (0.0, -half))
+    join_coords = ((-half, -half), (half, -half), (-half, half), (half, half))
+    hypot = math.hypot
+    last = state["last"]
+    quads = state["quads"]
+    for i in range(start, len(points)):
+        p = points[i]
+        x = float(p[0])
+        y = float(p[1])
+        if last is not None:
+            lx, ly = last
+            dx = x - lx
+            dy = y - ly
+            length = hypot(dx, dy)
+            if length <= 1e-4:
+                continue
+            ox = -dy / length * half
+            oy = dx / length * half
+            pos_extend((
+                (lx + ox, ly + oy), (lx - ox, ly - oy),
+                (x + ox, y + oy), (x - ox, y - oy),
+            ))
+            coords_extend(seg_coords)
+            quads += 1
+        pos_extend((
+            (x - half, y - half), (x + half, y - half),
+            (x - half, y + half), (x + half, y + half),
+        ))
+        coords_extend(join_coords)
+        quads += 1
+        last = (x, y)
+    state["last"] = last
+    state["quads"] = quads
+    state["consumed"] = len(points)
+    state["tail"] = _as_xy(points[-1]) if len(points) else None
+
+
+def _trail_prefix_matches(state, points, lw: float) -> bool:
+    consumed = state["consumed"]
+    if (
+            state["source"] is not points
+            or state["lw"] != lw
+            or consumed > len(points)
+            or consumed == 0
+    ):
+        return False
+    try:
+        return (
+            _as_xy(points[0]) == state["head"]
+            and _as_xy(points[consumed - 1]) == state["tail"]
+        )
+    except (TypeError, IndexError, ValueError):
+        return False
+
+
+def _incremental_trail_mesh(points, lw: float):
+    """Return ``(pos, coords, quads)`` for a growing open polyline."""
+    global _TRAIL_STATE
+    state = _TRAIL_STATE
+    if state is not None and _trail_prefix_matches(state, points, lw):
+        if state["consumed"] < len(points):
+            _append_trail_points(state, points, state["consumed"])
+    else:
+        state = {
+            "source": points,
+            "lw": lw,
+            "half": (lw + SMOOTH_WIDTH) * 0.5,
+            "pos": [],
+            "coords": [],
+            "quads": 0,
+            "last": None,
+            "consumed": 0,
+            "head": _as_xy(points[0]),
+            "tail": None,
+        }
+        _append_trail_points(state, points, 0)
+        _TRAIL_STATE = state
+    return state["pos"], state["coords"], state["quads"]
+
+
+def _smooth_stroke_batch(shader, points, lw: float, is_cycle: bool, cache: bool = True):
+    """Return a cached TRIS batch for *points* (``None`` for an empty stroke).
+
+    ``cache=False`` is for geometry that changes every frame (the live mouse
+    trajectory): hashing it would only churn the LRU with dead batches.
+    """
+    key = None
+    if not cache and not is_cycle:
+        try:
+            if len(points) < 2:
+                return None
+            pos, coords, quads = _incremental_trail_mesh(points, lw)
+        except (TypeError, IndexError, ValueError):
+            pos = None
+        else:
+            # A single point (all duplicates) leaves one join quad: nothing
+            # to draw, matching build_polyline_mesh's ``None``.
+            if quads < 2:
+                return None
+            return batch_for_shader(
+                shader,
+                "TRIS",
+                {"pos": pos, "lineCoord": coords},
+                indices=_quad_indices(quads),
+            )
+    if cache:
+        try:
+            key = (tuple((float(p[0]), float(p[1])) for p in points), lw, bool(is_cycle))
+        except (TypeError, IndexError, ValueError):
+            key = None
+    if key is not None:
+        cached = _STROKE_BATCHES.get(key)
+        if cached is not None:
+            _STROKE_BATCHES.move_to_end(key)
+            return None if cached is _EMPTY_STROKE else cached
+    mesh = build_polyline_mesh(points, lw, is_cycle=is_cycle)
+    if mesh is None:
+        batch = None
+    else:
+        pos, line_coords, indices = mesh
+        batch = batch_for_shader(
+            shader,
+            "TRIS",
+            {"pos": pos, "lineCoord": line_coords},
+            indices=indices,
+        )
+    if key is not None:
+        _STROKE_BATCHES[key] = _EMPTY_STROKE if batch is None else batch
+        if len(_STROKE_BATCHES) > _STROKE_BATCH_CACHE_MAX:
+            _STROKE_BATCHES.popitem(last=False)
+    return batch
+
+
+def draw_smooth_stroke(
+        points,
+        color,
+        line_width: float,
+        *,
+        is_cycle: bool = False,
+        smooth: bool = True,
+        cache: bool = True,
+) -> bool:
     """Draw a gap-less AA stroke with round joins. Returns False to request fallback."""
     del smooth  # kept for call-site compatibility
     shader = get_stroke_shader()
@@ -216,22 +415,14 @@ def draw_smooth_stroke(points, color, line_width: float, *, is_cycle: bool = Fal
         return False
 
     lw = max(1.0, float(line_width))
-    mesh = build_polyline_mesh(points, lw, is_cycle=is_cycle)
-    if mesh is None:
+    batch = _smooth_stroke_batch(shader, points, lw, is_cycle, cache)
+    if batch is None:
         return True
 
-    pos, line_coords, indices = mesh
     gpu.state.blend_set("ALPHA")
-    batch = batch_for_shader(
-        shader,
-        "TRIS",
-        {"pos": pos, "lineCoord": line_coords},
-        indices=indices,
-    )
     shader.bind()
     mvp = gpu.matrix.get_projection_matrix() @ gpu.matrix.get_model_view_matrix()
     shader.uniform_float("ModelViewProjectionMatrix", mvp)
-    from .color import color_to_gpu
     shader.uniform_float("color", color_to_gpu(color))
     shader.uniform_float("lineWidth", lw)
     batch.draw(shader)
@@ -267,8 +458,6 @@ def draw_blender_polyline(points, color, line_width: float, *, is_cycle: bool = 
         viewport = (float(region.width), float(region.height))
     else:
         viewport = tuple(float(v) for v in gpu.state.viewport_get()[2:])
-
-    from .color import color_to_gpu
 
     gpu.state.blend_set("ALPHA")
     batch = batch_for_shader(shader, "LINES", {"pos": paired})

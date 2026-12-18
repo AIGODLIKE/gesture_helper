@@ -22,6 +22,8 @@ from ..utils.translate import translate_rna_text
 
 
 _UI_PANEL_LEAF_ITEMS_CACHE = None
+_MAIN_ELEMENT_MEMO: dict = {}
+_MAIN_ELEMENT_MEMO_LIMIT = 256
 
 
 def _update_show_child(_self, _context) -> None:
@@ -181,11 +183,10 @@ class ElementExtension:
     @property
     def parent_is_extension(self) -> bool:  # Parent is extension item (bottom menu)
         pe = self.parent_element
-        if pe:
-            if pe.parent_is_extension:
-                return True
+        while pe is not None:
             if pe.direction == "9":
                 return True
+            pe = pe.parent_element
         return False
 
     def _ops_mouse_xy(self, ops=None):
@@ -426,6 +427,16 @@ class ElementLayoutProperty:
         precision=1,
         update=lambda self, context: self.clear_derived_cache(),
     )
+
+    @property
+    def parent_is_panel_member(self) -> bool:
+        """``parent_is_extension or parent_is_layout`` in one ancestor walk."""
+        pe = self.parent_element
+        while pe is not None:
+            if pe.direction == "9" or pe.element_type in LAYOUT_CONTAINER_TYPES:
+                return True
+            pe = pe.parent_element
+        return False
 
     @property
     def parent_is_layout(self) -> bool:
@@ -936,15 +947,32 @@ class ElementLayoutProperty:
         """
         if not self.is_layout_container:
             return None
+        leaves = self.panel_leaf_items
+        # The leaf list is rebuilt whenever a structure/derived generation or
+        # poll context changes (main_item/element_type updates bump the
+        # derived generation), so the list identity is a safe memo key.  The
+        # entry keeps the list alive, so its id() cannot be reused meanwhile.
+        memo = _MAIN_ELEMENT_MEMO
+        entry = memo.get(id(leaves))
+        if entry is not None and entry[0] is leaves:
+            return entry[1]
+        main = None
         fallback = None
-        for item in self.panel_leaf_items:
-            if not (item.is_operator or item.is_property_display):
+        for item in leaves:
+            element_type = item.element_type
+            if element_type != 'OPERATOR' and element_type != 'PROPERTY':
                 continue
             if item.main_item:
-                return item
+                main = item
+                break
             if fallback is None:
                 fallback = item
-        return fallback
+        if main is None:
+            main = fallback
+        if len(memo) >= _MAIN_ELEMENT_MEMO_LIMIT:
+            memo.clear()
+        memo[id(leaves)] = (leaves, main)
+        return main
 
     @property
     def panel_leaf_items(self) -> list:

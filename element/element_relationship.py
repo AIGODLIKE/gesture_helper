@@ -7,6 +7,7 @@ from ..utils.selection import apply_radio_selection, _element_is_live
 from ..utils.gesture_items import get_gesture_direction_items
 from ..utils.public import PublicSortAndRemovePropertyGroup, get_debug, debug_print
 from ..utils.public_cache import PublicCache, PublicCacheFunc, cache_update_lock
+from .element_status import get_element_status_info as _get_element_status_info
 
 
 @cache
@@ -263,9 +264,7 @@ class ElementRelationship(RadioSelect,
     @property
     def list_status_info(self):
         """Status shown in both the N-panel and Preferences element lists."""
-        from .element_status import get_element_status_info
-
-        return get_element_status_info(self)
+        return _get_element_status_info(self)
 
     @property
     def is_alert(self) -> bool:

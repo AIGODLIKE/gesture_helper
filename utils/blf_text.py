@@ -39,6 +39,45 @@ def clear_text_metrics() -> None:
     _wrap_text_cached.cache_clear()
 
 
+_WARMUP_DELAY_SEC = 2.0
+
+
+def _warm_fallback_font():
+    """Load Blender's CJK fallback font while idle, not on the first gesture.
+
+    The first ``blf.dimensions`` call that reaches a CJK glyph loads the
+    fallback font file (~100 ms), which otherwise lands inside the first
+    gesture draw and shows up as a visible hitch.
+    """
+    try:
+        blf.size(0, 12.0)
+        blf.dimensions(0, _CJK_REF)
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        ...
+
+
+def schedule_font_warmup() -> None:
+    """Run the one-shot fallback-font warm-up from an idle timer."""
+    try:
+        import bpy
+        if bpy.app.background:
+            return
+        timers = bpy.app.timers
+        if not timers.is_registered(_warm_fallback_font):
+            timers.register(_warm_fallback_font, first_interval=_WARMUP_DELAY_SEC)
+    except (AttributeError, ImportError, RuntimeError, ValueError):
+        ...
+
+
+def cancel_font_warmup() -> None:
+    try:
+        import bpy
+        if bpy.app.timers.is_registered(_warm_fallback_font):
+            bpy.app.timers.unregister(_warm_fallback_font)
+    except (AttributeError, ImportError, RuntimeError, ValueError):
+        ...
+
+
 def line_metrics(size: float, font_id: int = 0) -> tuple[float, float, float]:
     """Return ``(ascent, descent, line_height)`` for the UI font at *size*."""
     key = (font_id, round(float(size), 2))

@@ -506,7 +506,12 @@ A full-source review hardened these contracts; preserve them in future edits:
   fingerprints refresh at most every 0.15 s; poll ASTs cache per expression.
 - **Pass-through matching:** KMI modifiers treat -1 as "Any", compare `hyper`
   when both sides expose it, and skip bindings that require a held
-  `key_modifier`.
+  `key_modifier`. User-keymap overrides only build operator-property dicts
+  for user-modified items sharing the matched idname (was every item, ~1 ms
+  per RMB click).
+- **Idle cost:** no persistent draw handlers, `depsgraph`/frame handlers or
+  repeating timers; GPU draw handlers live only while a gesture/menu runs.
+  Closed sidebar or another N-panel tab costs nothing per redraw. Keep it so.
 - **Hot-path imports:** per-row draw helpers (`draw_text`, `PrefAccess._pref`,
   `ActiveSelection`, `__name_translate__`, `Element.name_translate`,
   move/cut item lookups) must not run function-local relative imports; each
@@ -514,6 +519,27 @@ A full-source review hardened these contracts; preserve them in future edits:
   imports or cache a lazily resolved reference (`utils/public._element_cure`).
   Keep lazy imports where unit tests stub modules at call time (tooltip
   `measure_text`/`wrap_text`).
+- **Strokes (`utils/gpu_stroke.py`):** round joins/caps are one quad per vertex
+  whose `lineCoord` spans `[-half, half]`; the fragment fringe cuts the exact
+  AA disc (no trig fans). Ready batches live in a bounded LRU keyed by local
+  geometry; per-frame geometry (live mouse trajectory) passes `cache=False`
+  and is built incrementally (segment + join quads interleaved per point, so
+  the mesh is append-only; a prefix change such as trail decimation rebuilds).
+  `GPUShader` has no `__dict__` on Blender 5.x, so the stage interface is kept
+  in a module global, never as a shader attribute (that silently forced the
+  POLYLINE fallback). Retained layout snapshots pre-build their stroke batches;
+  text/icon replay reloads the matrix only on change and sets BLF
+  size/color only when they differ (falls back to `draw_text` while a capture
+  batch is active).
+- **Import cycles:** `gesture/__init__` imports `element`, so element modules
+  must not import `..gesture.*` at top level; use a lazily cached reference
+  (`element_gpu_draw._resolve_draw_ctx_from_ops`, `element_draw._element_select_class`).
+- **Font warm-up:** the first CJK `blf.dimensions` loads Blender's fallback
+  font (~100 ms); `register()` schedules an idle one-shot warm-up so it never
+  lands in the first gesture draw.
+- **Panel memos:** `main_element` memoizes per cached `panel_leaf_items` list
+  (identity key, entry pins the list); `parent_is_panel_member` replaces
+  `parent_is_extension or parent_is_layout` with one ancestor walk.
 - **i18n:** every user-facing `report()` goes through `pgettext`; new msgids
   must be added to `src/translate/zh_CN/text.json`.
 

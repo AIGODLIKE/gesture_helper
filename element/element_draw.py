@@ -10,6 +10,20 @@ from ..utils.public_ui import icon_two
 
 
 _ACTIVE_ELEMENT_UNSET = object()
+_ELEMENT_SELECT_CLASS = None
+
+
+def _element_select_class():
+    """``ui.ui_list.ElementSelect`` resolved once (ui imports element).
+
+    A per-row relative import costs an importlib ``parent`` lookup on every
+    N-panel row, so cache the class after the first draw.
+    """
+    global _ELEMENT_SELECT_CLASS
+    if _ELEMENT_SELECT_CLASS is None:
+        from ..ui.ui_list import ElementSelect
+        _ELEMENT_SELECT_CLASS = ElementSelect
+    return _ELEMENT_SELECT_CLASS
 
 
 class ElementDraw:
@@ -144,7 +158,7 @@ class ElementDraw:
         else:
             row.label(text='', icon=ui_icon('BLANK1'))
 
-        in_panel = self.parent_is_extension or self.parent_is_layout
+        in_panel = self.parent_is_panel_member
         if in_panel:  # Panel children: hide direction icon
             if self.is_child_gesture:
                 row.label(text='', icon_value=pref.__get_icon__("MENU_PANEL"))
@@ -202,8 +216,7 @@ class ElementDraw:
 
         select_row = controls.row(align=True)
         select_row.ui_units_x = 1.0
-        from ..ui.ui_list import ElementSelect
-
+        ElementSelect = _ELEMENT_SELECT_CLASS or _element_select_class()
         select_row.context_pointer_set('gesture_select_element', self)
         select_row.operator(
             ElementSelect.bl_idname,
@@ -250,7 +263,7 @@ class ElementDraw:
             column.label(text='Child gesture', icon_value=self.pref.__get_icon__(self.direction))
 
             # Extension / layout panel children share the parent's slot — no direction.
-            if not (self.parent_is_extension or self.parent_is_layout):
+            if not self.parent_is_panel_member:
                 SetDirection.draw_direction(row.column())
             self.draw_overlay_offset(layout)
         elif self.is_property_display:
@@ -281,7 +294,7 @@ class ElementDraw:
             alert = column.column(align=True)
             alert.alert = True
             alert.label(text='Property path not found', icon=ui_icon('ERROR'))
-        if not (self.parent_is_extension or self.parent_is_layout):
+        if not self.parent_is_panel_member:
             SetDirection.draw_direction(row.column())
 
         advanced_header = layout.row(align=True)
@@ -433,7 +446,7 @@ class ElementDraw:
 
         if not self.element:
             column.label(text='No child items. Please add some.', icon=ui_icon('INFO'))
-        if not (self.parent_is_extension or self.parent_is_layout):
+        if not self.parent_is_panel_member:
             SetDirection.draw_direction(row.column())
 
     def draw_main_action(self, layout: 'bpy.types.UILayout') -> None:
@@ -581,7 +594,7 @@ class ElementDraw:
             b.prop(self, 'operator_properties')
 
         # Extension / layout panel children share the parent's slot — no direction.
-        if not (self.parent_is_extension or self.parent_is_layout):
+        if not self.parent_is_panel_member:
             SetDirection.draw_direction(row.column())
 
         if is_operator or is_modal:
