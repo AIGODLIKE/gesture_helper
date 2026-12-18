@@ -190,5 +190,43 @@ class PassThroughChainTest(unittest.TestCase):
         self.assertNotIn('wm.call_menu', [c[0] for c in CALLS])
 
 
+
+class _UserKmi(_Kmi):
+    def __init__(self, idname, props=None, modified=True):
+        super().__init__(idname, props)
+        self.is_user_modified = modified
+
+
+class UserKeymapOverrideTest(unittest.TestCase):
+    def setUp(self):
+        self.filter = MODULES["keymap_filter"]
+        self.calls = []
+        original = self.filter.get_kmi_operator_properties
+
+        def counting(kmi):
+            self.calls.append(kmi)
+            return original(kmi)
+
+        self.filter.get_kmi_operator_properties = counting
+        self.addCleanup(setattr, self.filter, "get_kmi_operator_properties", original)
+
+    def test_modified_user_item_with_same_props_replaces_match(self):
+        match = _Kmi('wm.call_menu', {'name': 'M'})
+        user = _UserKmi('wm.call_menu', {'name': 'M'})
+        other = _UserKmi('wm.call_menu', {'name': 'N'})
+        keymaps = {'Window': types.SimpleNamespace(keymap_items=[other, user])}
+        result = self.filter.apply_user_keymap_overrides([match], 'Window', keymaps)
+        self.assertIs(result[0], user)
+
+    def test_unrelated_or_unmodified_items_skip_property_walk(self):
+        match = _Kmi('wm.call_menu', {'name': 'M'})
+        items = [_UserKmi(f'op.unrelated_{i}') for i in range(50)]
+        items.append(_UserKmi('wm.call_menu', {'name': 'M'}, modified=False))
+        keymaps = {'Window': types.SimpleNamespace(keymap_items=items)}
+        result = self.filter.apply_user_keymap_overrides([match], 'Window', keymaps)
+        self.assertIs(result[0], match)
+        self.assertEqual(self.calls, [])
+
+
 if __name__ == "__main__":
     unittest.main()
